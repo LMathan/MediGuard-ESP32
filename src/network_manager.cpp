@@ -1,6 +1,6 @@
 #include "network_manager.h"
 
-NetworkManager::NetworkManager()
+MediGuardNetworkManager::MediGuardNetworkManager()
     : _queueHead(0),
       _queueTail(0),
       _queueCount(0),
@@ -13,7 +13,7 @@ NetworkManager::NetworkManager()
     memset(_offlineQueue, 0, sizeof(_offlineQueue));
 }
 
-void NetworkManager::begin() {
+void MediGuardNetworkManager::begin() {
     Serial.println("[NETWORK] Initializing Wi-Fi station subsystem...");
 
     if (strcmp(DEVICE_API_KEY, "REPLACE_WITH_UNIQUE_DEVICE_SECRET_KEY") == 0) {
@@ -25,7 +25,7 @@ void NetworkManager::begin() {
     connectWiFi();
 }
 
-void NetworkManager::connectWiFi() {
+void MediGuardNetworkManager::connectWiFi() {
     Serial.printf("[NETWORK:WiFi] Connecting to SSID: '%s'...\n", WIFI_SSID);
     WiFi.disconnect(true);
     delay(100);
@@ -56,7 +56,7 @@ void NetworkManager::connectWiFi() {
     }
 }
 
-void NetworkManager::update() {
+void MediGuardNetworkManager::update() {
     uint32_t now = millis();
 
     // Check Wi-Fi state with backoff
@@ -82,7 +82,7 @@ void NetworkManager::update() {
     }
 }
 
-void NetworkManager::syncNtp() {
+void MediGuardNetworkManager::syncNtp() {
     if (WiFi.status() != WL_CONNECTED) return;
 
     Serial.println("[NETWORK:NTP] Synchronizing UTC clock with pool.ntp.org...");
@@ -103,7 +103,7 @@ void NetworkManager::syncNtp() {
     }
 }
 
-String NetworkManager::getIso8601Timestamp() {
+String MediGuardNetworkManager::getIso8601Timestamp() {
     time_t now = time(nullptr);
     if (now < 24 * 3600) {
         return ""; // Empty string allows server to use its current timestamp
@@ -115,7 +115,7 @@ String NetworkManager::getIso8601Timestamp() {
     return String(buf);
 }
 
-void NetworkManager::queueReading(const CompartmentReading& normal,
+void MediGuardNetworkManager::queueReading(const CompartmentReading& normal,
                                   const CompartmentReading& cold,
                                   bool coolingActive,
                                   bool fanActive,
@@ -148,7 +148,7 @@ void NetworkManager::queueReading(const CompartmentReading& normal,
                   _queueCount, QUEUE_CAPACITY);
 }
 
-void NetworkManager::flushQueue() {
+void MediGuardNetworkManager::flushQueue() {
     if (WiFi.status() != WL_CONNECTED || _queueCount == 0) return;
 
     Serial.printf("[NETWORK:QUEUE] Flushing %d buffered historical readings...\n", _queueCount);
@@ -188,7 +188,7 @@ void NetworkManager::flushQueue() {
     }
 }
 
-bool NetworkManager::postTelemetryPayload(const String& jsonBuffer) {
+bool MediGuardNetworkManager::postTelemetryPayload(const String& jsonBuffer) {
     WiFiClientSecure client;
     client.setInsecure(); // Cloudflare Supabase gateway TLS connection
     client.setHandshakeTimeout(15);
@@ -231,7 +231,7 @@ bool NetworkManager::postTelemetryPayload(const String& jsonBuffer) {
     }
 }
 
-bool NetworkManager::sendTelemetry(const CompartmentReading& normal,
+bool MediGuardNetworkManager::sendTelemetry(const CompartmentReading& normal,
                                   const CompartmentReading& cold,
                                   bool coolingActive,
                                   bool fanActive,
@@ -279,7 +279,7 @@ bool NetworkManager::sendTelemetry(const CompartmentReading& normal,
     return ok;
 }
 
-RfidScanResult NetworkManager::sendRfidScanEvent(const String& rfidUid, const char* compartment) {
+RfidScanResult MediGuardNetworkManager::sendRfidScanEvent(const String& rfidUid, const char* compartment) {
     RfidScanResult result;
     result.uid = rfidUid;
     result.compartment = compartment;
@@ -339,11 +339,16 @@ RfidScanResult NetworkManager::sendRfidScanEvent(const String& rfidUid, const ch
                 bool isRegistered = resDoc["registered"] | false;
                 const char* statusStr = resDoc["status"] | "";
                 const char* medName = resDoc["medicine_name"] | resDoc["name"] | "";
+                const char* medComp = resDoc["compartment"] | "";
 
                 if (isRegistered || strcmp(statusStr, "registered") == 0 || strcmp(statusStr, "valid") == 0) {
                     result.status = RFID_STATUS_VALID;
                     result.medicineName = String(medName);
-                    Serial.printf("[NETWORK:RFID] Recognized medicine: '%s'\n", result.medicineName.c_str());
+                    if (strlen(medComp) > 0) {
+                        result.compartment = String(medComp);
+                    }
+                    Serial.printf("[NETWORK:RFID] Recognized medicine: '%s' (Zone: %s)\n",
+                                  result.medicineName.c_str(), result.compartment.c_str());
                 } else {
                     result.status = RFID_STATUS_INVALID;
                     Serial.printf("[NETWORK:RFID] Unregistered UID: %s (Logged in Supabase for mobile app)\n", rfidUid.c_str());
@@ -371,4 +376,73 @@ RfidScanResult NetworkManager::sendRfidScanEvent(const String& rfidUid, const ch
     }
 
     return result;
+}
+
+bool MediGuardNetworkManager::sendStockAddedEvent(const String& rfidUid, const String& medicineName, const String& compartment) {
+    if (WiFi.status() != WL_CONNECTED) {
+        Serial.println("[NETWORK:STOCK] Wi-Fi offline; cannot uplink stock addition.");
+        return false;
+    }
+
+    Serial.printf("[NETWORK:STOCK] Uplinking +1 stock addition to Supabase: UID=%s, Med='%s', Comp=%s\n",
+                  rfidUid.c_str(), medicineName.c_str(), compartment.c_str());
+
+    JsonDocument rpcDoc;
+    rpcDoc["p_rfid_uid"] = rfidUid;
+    rpcDoc["p_quantity_delta"] = 1;
+    rpcDoc["p_compartment"] = compartment;
+
+    String rpcBuffer;
+    serializeJson(rpcDoc, rpcBuffer);
+
+    WiFiClientSecure client;
+    client.setInsecure();
+    client.setHandshakeTimeout(15);
+
+    HTTPClient https;
+    https.setTimeout(HTTP_REQUEST_TIMEOUT_MS);
+
+    bool success = false;
+    // 1. Call PostgREST RPC add_medicine_stock to increment quantity in public.medicines and log to inventory_transactions
+    if (https.begin(client, SUPABASE_RPC_STOCK_URL)) {
+        https.addHeader("Content-Type", "application/json");
+        https.addHeader("apikey", SUPABASE_ANON_KEY);
+        https.addHeader("Authorization", String("Bearer ") + SUPABASE_ANON_KEY);
+
+        int httpCode = https.POST(rpcBuffer);
+        if (httpCode == HTTP_CODE_OK || httpCode == HTTP_CODE_CREATED) {
+            _totalPacketsSent++;
+            _lastTxSuccess = true;
+            Serial.printf("[NETWORK:STOCK HTTP %d] Stock count (+1) updated in Supabase!\n", httpCode);
+            Serial.printf("[NETWORK:STOCK RX] %s\n", https.getString().c_str());
+            success = true;
+        } else {
+            Serial.printf("[NETWORK:STOCK RPC %d] %s\n", httpCode, https.getString().c_str());
+        }
+        https.end();
+    }
+
+    // 2. Also notify ingest-telemetry edge function
+    if (https.begin(client, SUPABASE_INGEST_URL)) {
+        https.addHeader("Content-Type", "application/json");
+        https.addHeader("x-device-key", DEVICE_API_KEY);
+
+        JsonDocument doc;
+        doc["event_type"] = "rfid_scan";
+        doc["action"] = "stock_add";
+        doc["rfid_uid"] = rfidUid;
+        doc["medicine_name"] = medicineName;
+        doc["compartment"] = compartment;
+        doc["quantity_delta"] = 1;
+        doc["data_source"] = "hardware";
+        String timestamp = getIso8601Timestamp();
+        if (timestamp.length() > 0) doc["recorded_at"] = timestamp;
+
+        String jsonBuffer;
+        serializeJson(doc, jsonBuffer);
+        https.POST(jsonBuffer);
+        https.end();
+    }
+
+    return success;
 }

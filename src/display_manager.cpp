@@ -5,7 +5,9 @@ DisplayManager::DisplayManager()
       _isAvailable(false),
       _lastRenderTime(0),
       _currentPage(0),
-      _lastPageSwitchTime(0) {
+      _lastPageSwitchTime(0),
+      _doorAlertStartTime(0),
+      _lastAnyDoorOpen(false) {
 }
 
 bool DisplayManager::begin() {
@@ -76,16 +78,15 @@ void DisplayManager::update(const CompartmentReading& normal,
     _display.clearDisplay();
 
     // ========================================================================
-    // PRIORITY 1: RFID / NFC Scan Event Override
-    // Displays immediately when card is tapped, stays for 2.5 seconds, then resumes
+    // PRIORITY 1: RFID Stock Flow & Scan Modals
     // ========================================================================
-    if (scanResult.uid.length() > 0 && (now - scanResult.timestamp < 2500)) {
+    if (scanResult.flowState != RFID_FLOW_IDLE) {
         _display.drawRect(2, 2, 124, 60, SSD1306_WHITE);
         _display.fillRect(4, 4, 120, 12, SSD1306_WHITE);
         _display.setTextColor(SSD1306_BLACK, SSD1306_WHITE);
         _display.setTextSize(1);
 
-        if (scanResult.status == RFID_STATUS_INVALID) {
+        if (scanResult.flowState == RFID_FLOW_INVALID || scanResult.status == RFID_STATUS_INVALID) {
             // Header for Unregistered / Invalid ID
             _display.setCursor(14, 6);
             _display.println(F("[!] INVALID ID [!]"));
@@ -97,23 +98,7 @@ void DisplayManager::update(const CompartmentReading& normal,
             _display.println(F("NOT REGISTERED!"));
             _display.setCursor(8, 44);
             _display.println(F("Sent to Mobile App"));
-        } else if (scanResult.status == RFID_STATUS_VALID) {
-            // Header for Recognized & Registered Medicine
-            _display.setCursor(12, 6);
-            _display.println(F("MEDICINE VERIFIED"));
-
-            _display.setTextColor(SSD1306_WHITE, SSD1306_BLACK);
-            _display.setCursor(8, 20);
-            _display.printf("UID: %s\n", scanResult.uid.c_str());
-            _display.setCursor(8, 32);
-            if (scanResult.medicineName.length() > 0) {
-                _display.printf("%.14s\n", scanResult.medicineName.c_str());
-            } else {
-                _display.println(F("Status: Registered OK"));
-            }
-            _display.setCursor(8, 44);
-            _display.printf("Zone: %s Storage\n", scanResult.compartment.c_str());
-        } else {
+        } else if (scanResult.flowState == RFID_FLOW_VERIFYING) {
             // Header while verifying with cloud
             _display.setCursor(16, 6);
             _display.println(F("CHECKING RFID..."));
@@ -125,6 +110,50 @@ void DisplayManager::update(const CompartmentReading& normal,
             _display.println(F("Verifying in Cloud..."));
             _display.setCursor(8, 48);
             _display.println(F("Please hold..."));
+        } else if (scanResult.flowState == RFID_FLOW_AWAIT_DOOR_OPEN) {
+            // Verified medicine -> Prompt user to open designated door
+            _display.setCursor(12, 6);
+            _display.println(F("MEDICINE VERIFIED"));
+
+            _display.setTextColor(SSD1306_WHITE, SSD1306_BLACK);
+            _display.setCursor(8, 20);
+            if (scanResult.medicineName.length() > 0) {
+                _display.printf("Name: %.14s\n", scanResult.medicineName.c_str());
+            } else {
+                _display.printf("UID: %s\n", scanResult.uid.c_str());
+            }
+            _display.setCursor(8, 33);
+            if (scanResult.compartment.equalsIgnoreCase("cold")) {
+                _display.println(F(">> OPEN COLD DOOR <<"));
+            } else {
+                _display.println(F(">> OPEN ROOM DOOR <<"));
+            }
+            _display.setCursor(8, 47);
+            _display.println(F("Place inside & close"));
+        } else if (scanResult.flowState == RFID_FLOW_DOOR_OPENED) {
+            // Door opened -> User inserting stock
+            _display.setCursor(12, 6);
+            _display.println(F("INSERTING MEDICINE"));
+
+            _display.setTextColor(SSD1306_WHITE, SSD1306_BLACK);
+            _display.setCursor(8, 20);
+            _display.printf("Name: %.14s\n", scanResult.medicineName.c_str());
+            _display.setCursor(8, 33);
+            _display.println(F("Door Open: In Progress"));
+            _display.setCursor(8, 47);
+            _display.println(F("Close door to save!"));
+        } else if (scanResult.flowState == RFID_FLOW_STOCK_ADDED) {
+            // Door closed -> Stock added!
+            _display.setCursor(16, 6);
+            _display.println(F("STOCK ADDED (+1)"));
+
+            _display.setTextColor(SSD1306_WHITE, SSD1306_BLACK);
+            _display.setCursor(8, 20);
+            _display.printf("Name: %.14s\n", scanResult.medicineName.c_str());
+            _display.setCursor(8, 33);
+            _display.println(F("Status: +1 Added"));
+            _display.setCursor(8, 47);
+            _display.printf("Zone: %s Storage\n", scanResult.compartment.c_str());
         }
 
         _display.display();
@@ -132,10 +161,17 @@ void DisplayManager::update(const CompartmentReading& normal,
     }
 
     // ========================================================================
-    // PRIORITY 2: Emergency Door Open Alert
-    // Immediately interrupts carousel to show which door is open
+    // PRIORITY 2: Emergency Door Open Alert (Displays for 2 seconds)
+    // Alerts immediately when a door opens, then allows carousel to resume
+    // so user can view all temperatures and data while door is open
     // ========================================================================
-    if (cold.doorOpen || normal.doorOpen) {
+    bool anyDoorOpen = (cold.doorOpen || normal.doorOpen);
+    if (anyDoorOpen && !_lastAnyDoorOpen) {
+        _doorAlertStartTime = now;
+    }
+    _lastAnyDoorOpen = anyDoorOpen;
+
+    if (anyDoorOpen && (now - _doorAlertStartTime < 2000)) {
         renderDoorAlertScreen(normal, cold);
         _display.display();
         return;
@@ -212,7 +248,9 @@ void DisplayManager::renderColdScreen(const CompartmentReading& cold, bool wifiC
     }
 
     _display.setCursor(0, 55);
-    _display.printf("Door: CLOSED | Dark: OK");
+    _display.printf("Door: %s | %s",
+                    cold.doorOpen ? "OPEN (!)" : "CLOSED",
+                    cold.lightDetected ? "! LIGHT !" : "Dark: OK");
 }
 
 void DisplayManager::renderNormalScreen(const CompartmentReading& normal, bool wifiConnected, bool lastTxSuccess) {
@@ -243,7 +281,9 @@ void DisplayManager::renderNormalScreen(const CompartmentReading& normal, bool w
     }
 
     _display.setCursor(0, 55);
-    _display.printf("Door: CLOSED | Dark: OK");
+    _display.printf("Door: %s | %s",
+                    normal.doorOpen ? "OPEN (!)" : "CLOSED",
+                    normal.lightDetected ? "! LIGHT !" : "Dark: OK");
 }
 
 void DisplayManager::renderSystemScreen(const CompartmentReading& normal,

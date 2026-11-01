@@ -20,6 +20,15 @@ enum RfidScanStatus {
     RFID_STATUS_PENDING = 3      // Verifying with cloud backend
 };
 
+enum RfidWorkflowState {
+    RFID_FLOW_IDLE = 0,
+    RFID_FLOW_VERIFYING,         // Card tapped, querying cloud
+    RFID_FLOW_AWAIT_DOOR_OPEN,   // Verified, prompt user: OPEN <ZONE> DOOR
+    RFID_FLOW_DOOR_OPENED,       // Door opened, user inserting medicine
+    RFID_FLOW_STOCK_ADDED,       // Door closed, +1 stock added
+    RFID_FLOW_INVALID            // Unregistered / invalid tag
+};
+
 inline const char* sensorHealthToString(SensorHealthStatus s) {
     switch (s) {
         case SENSOR_HEALTHY: return "healthy";
@@ -45,13 +54,17 @@ struct RfidScanResult {
     String medicineName;
     String compartment;
     uint32_t timestamp;
+    RfidWorkflowState flowState;
+    uint32_t stateTimestamp;
 
     RfidScanResult()
         : uid(""),
           status(RFID_STATUS_NONE),
           medicineName(""),
           compartment(""),
-          timestamp(0) {}
+          timestamp(0),
+          flowState(RFID_FLOW_IDLE),
+          stateTimestamp(0) {}
 };
 
 struct SystemTelemetry {

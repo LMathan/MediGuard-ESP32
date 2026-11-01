@@ -27,6 +27,8 @@ private:
     uint32_t _lastRenderTime;
     uint8_t _currentPage;
     uint32_t _lastPageSwitchTime;
+    uint32_t _doorAlertStartTime;
+    bool _lastAnyDoorOpen;
 
     void drawTopStatusBar(bool wifiConnected, bool lastTxSuccess, const char* pageTitle);
     void renderColdScreen(const CompartmentReading& cold, bool wifiConnected, bool lastTxSuccess);

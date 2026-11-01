@@ -10,9 +10,9 @@
 #include "config.h"
 #include "types.h"
 
-class NetworkManager {
+class MediGuardNetworkManager {
 public:
-    NetworkManager();
+    MediGuardNetworkManager();
     void begin();
     void update(); // Non-blocking Wi-Fi monitor & NTP sync
 
@@ -27,6 +27,7 @@ public:
                        SensorHealthStatus health);
 
     RfidScanResult sendRfidScanEvent(const String& rfidUid, const char* compartment);
+    bool sendStockAddedEvent(const String& rfidUid, const String& medicineName, const String& compartment);
 
     uint32_t getTotalSent() const { return _totalPacketsSent; }
     uint32_t getTotalFailed() const { return _totalPacketsFailed; }

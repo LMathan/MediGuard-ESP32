@@ -17,7 +17,7 @@ SensorsManager   sensors;
 DisplayManager   display;
 RfidManager      rfid;
 ActuatorsManager actuators;
-NetworkManager   network;
+MediGuardNetworkManager network;
 
 uint32_t lastTelemetryTime = 0;
 uint32_t telemetryIntervalMs = TELEMETRY_INTERVAL_SEC * 1000UL;
@@ -77,14 +77,17 @@ void loop() {
         String uid = rfid.getLastUid();
         Serial.printf("[SYSTEM:RFID] Card Scanned: %s\n", uid.c_str());
 
-        // Determine compartment based on open door, or default to cold
+        // Initial default compartment (will be overridden by backend assignment)
         const char* comp = sensors.getNormal().doorOpen ? "normal" : "cold";
 
         // Show pending verification modal on display immediately
         lastScanResult.uid = uid;
         lastScanResult.status = RFID_STATUS_PENDING;
+        lastScanResult.flowState = RFID_FLOW_VERIFYING;
         lastScanResult.compartment = String(comp);
         lastScanResult.timestamp = now;
+        lastScanResult.stateTimestamp = now;
+
         display.update(
             sensors.getNormal(),
             sensors.getCold(),
@@ -95,20 +98,29 @@ void loop() {
         );
 
         // Transmit scan to cloud backend for verification & auto-registration
-        lastScanResult = network.sendRfidScanEvent(uid, comp);
+        RfidScanResult netRes = network.sendRfidScanEvent(uid, comp);
+        lastScanResult.status = netRes.status;
+        lastScanResult.medicineName = netRes.medicineName;
+        if (netRes.compartment.length() > 0) {
+            lastScanResult.compartment = netRes.compartment;
+        }
 
         if (lastScanResult.status == RFID_STATUS_VALID) {
             // Recognized & registered medicine -> Clean confirmation chirp
             actuators.triggerRfidBeep();
-            Serial.printf("[SYSTEM:RFID] Valid Medicine: '%s' (%s zone)\n",
-                          lastScanResult.medicineName.c_str(), comp);
+            lastScanResult.flowState = RFID_FLOW_AWAIT_DOOR_OPEN;
+            lastScanResult.stateTimestamp = now;
+            Serial.printf("[SYSTEM:RFID] Valid Medicine: '%s' (Assigned zone: %s). Awaiting door open & close to add stock.\n",
+                          lastScanResult.medicineName.c_str(), lastScanResult.compartment.c_str());
         } else {
             // Unregistered / invalid card -> Audio-visual alert & stored for mobile app
+            lastScanResult.flowState = RFID_FLOW_INVALID;
+            lastScanResult.stateTimestamp = now;
             actuators.triggerInvalidRfidAlert();
             Serial.printf("[SYSTEM:RFID] INVALID ID: '%s' -> Stored in Supabase for Mobile App!\n", uid.c_str());
         }
 
-        // Also trigger an immediate telemetry packet with the updated state
+        // Trigger an immediate telemetry packet with updated scan result
         network.sendTelemetry(
             sensors.getNormal(),
             sensors.getCold(),
@@ -119,10 +131,63 @@ void loop() {
         lastTelemetryTime = now;
     }
 
-    // 3. Immediate Event Uplink on Door State Transition
+    // 3. RFID Stock Addition Door Open/Close State Machine
     bool curNormDoor = sensors.getNormal().doorOpen;
     bool curColdDoor = sensors.getCold().doorOpen;
+    bool anyDoorOpen = (curNormDoor || curColdDoor);
 
+    if (lastScanResult.flowState == RFID_FLOW_AWAIT_DOOR_OPEN) {
+        // User tapped valid card -> check if designated (or any) door is now opened
+        if (anyDoorOpen) {
+            lastScanResult.flowState = RFID_FLOW_DOOR_OPENED;
+            lastScanResult.stateTimestamp = now;
+            Serial.println("[SYSTEM:RFID] Compartment door opened. Ready for medicine placement.");
+        } else if (now - lastScanResult.stateTimestamp > 25000) {
+            // 25 second timeout if user doesn't open door
+            Serial.println("[SYSTEM:RFID] Timed out waiting for door open. Returning to normal carousel.");
+            lastScanResult.flowState = RFID_FLOW_IDLE;
+        }
+    } else if (lastScanResult.flowState == RFID_FLOW_DOOR_OPENED) {
+        // User opened door -> wait for door to be CLOSED to confirm medicine is stored
+        if (!anyDoorOpen) {
+            Serial.printf("[SYSTEM:RFID] Door closed! Adding +1 to stock for '%s' (%s zone)...\n",
+                          lastScanResult.medicineName.c_str(), lastScanResult.compartment.c_str());
+            lastScanResult.flowState = RFID_FLOW_STOCK_ADDED;
+            lastScanResult.stateTimestamp = now;
+
+            // 1. Uplink +1 stock increment event to Supabase
+            network.sendStockAddedEvent(lastScanResult.uid, lastScanResult.medicineName, lastScanResult.compartment);
+
+            // 2. Play cheerful stock-added double chime
+            actuators.triggerStockAddedBeep();
+
+            // 3. Send telemetry packet reflecting the closed door
+            network.sendTelemetry(
+                sensors.getNormal(),
+                sensors.getCold(),
+                actuators.isCoolingActive(),
+                actuators.isFanActive(),
+                sensors.getOverallHealth()
+            );
+            lastTelemetryTime = now;
+        } else if (now - lastScanResult.stateTimestamp > 60000) {
+            // Safety timeout if door kept open past 60s
+            lastScanResult.flowState = RFID_FLOW_IDLE;
+        }
+    } else if (lastScanResult.flowState == RFID_FLOW_STOCK_ADDED) {
+        // Display "STOCK ADDED (+1)" modal for 2.5 seconds, then resume normal carousel
+        if (now - lastScanResult.stateTimestamp >= 2500) {
+            lastScanResult.flowState = RFID_FLOW_IDLE;
+            Serial.println("[SYSTEM:RFID] Stock addition complete. Resuming normal display loop.");
+        }
+    } else if (lastScanResult.flowState == RFID_FLOW_INVALID) {
+        // Display invalid card modal for 2.5 seconds, then resume normal carousel
+        if (now - lastScanResult.stateTimestamp >= 2500) {
+            lastScanResult.flowState = RFID_FLOW_IDLE;
+        }
+    }
+
+    // 4. Immediate Event Uplink on Door State Transition
     if (curNormDoor != lastNormalDoorState || curColdDoor != lastColdDoorState) {
         Serial.printf("[SYSTEM:EVENT] Door state transition detected (Norm: %s, Cold: %s). Triggering immediate uplink.\n",
                       curNormDoor ? "OPEN" : "CLOSED",

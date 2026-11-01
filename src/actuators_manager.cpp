@@ -65,6 +65,19 @@ void ActuatorsManager::triggerInvalidRfidAlert() {
     digitalWrite(PIN_LED_ALERT, LOW);
 }
 
+void ActuatorsManager::triggerStockAddedBeep() {
+    // Cheerful confirmation chime: two short chirps
+    digitalWrite(PIN_LED_NORMAL, HIGH);
+    digitalWrite(PIN_BUZZER, HIGH);
+    delay(70);
+    digitalWrite(PIN_BUZZER, LOW);
+    delay(60);
+    digitalWrite(PIN_BUZZER, HIGH);
+    delay(100);
+    digitalWrite(PIN_BUZZER, LOW);
+    digitalWrite(PIN_LED_NORMAL, LOW);
+}
+
 void ActuatorsManager::update(const CompartmentReading& normal,
                               const CompartmentReading& cold,
                               SensorHealthStatus health,

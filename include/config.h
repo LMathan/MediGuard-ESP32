@@ -16,6 +16,8 @@
 
 // Supabase Telemetry Ingestion Endpoint
 #define SUPABASE_INGEST_URL     "https://bskjisnvumbsiwcahvyw.supabase.co/functions/v1/ingest-telemetry"
+#define SUPABASE_RPC_STOCK_URL  "https://bskjisnvumbsiwcahvyw.supabase.co/rest/v1/rpc/add_medicine_stock"
+#define SUPABASE_ANON_KEY       "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImJza2ppc252dW1ic2l3Y2Fodnl3Iiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTIyMDk3MDcsImV4cCI6MjEwNzc4NTcwN30.d-Z1mjoUSbNl2oxMrzBhw4UITV3vAj7SXOPF81VS4N8"
 
 // Dedicated Hardware Device API Key (Registered and authenticated in public.devices)
 #define DEVICE_API_KEY          "mediguard-container-01"

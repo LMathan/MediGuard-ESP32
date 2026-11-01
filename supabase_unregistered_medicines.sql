@@ -83,11 +83,12 @@ AS $$
 DECLARE
     v_med RECORD;
     v_result JSONB;
+    v_new_qty INTEGER;
 BEGIN
     -- Check if medicine is already registered
-    -- (Assumes public.medicines table has rfid_uid, name, and compartment)
+    -- (Assumes public.medicines table has rfid_uid, name, compartment, and quantity)
     BEGIN
-        SELECT name, compartment INTO v_med 
+        SELECT id, name, compartment, quantity INTO v_med 
         FROM public.medicines 
         WHERE rfid_uid = UPPER(p_rfid_uid)
         LIMIT 1;
@@ -96,12 +97,19 @@ BEGIN
     END;
 
     IF v_med IS NOT NULL AND v_med.name IS NOT NULL THEN
-        -- Tag is registered!
+        -- Tag is registered! Increment stock count (+1) in public.medicines
+        UPDATE public.medicines 
+        SET quantity = COALESCE(quantity, 0) + 1,
+            updated_at = now()
+        WHERE id = v_med.id
+        RETURNING quantity INTO v_new_qty;
+
         v_result := jsonb_build_object(
             'status', 'registered',
             'registered', true,
             'medicine_name', v_med.name,
             'compartment', COALESCE(v_med.compartment, p_compartment),
+            'quantity', v_new_qty,
             'rfid_uid', UPPER(p_rfid_uid)
         );
     ELSE
@@ -141,4 +149,77 @@ BEGIN
     RETURN v_result;
 END;
 $$;
+
+-- 7. Helper Function: Add medicine stock (+1) on door close confirmation
+CREATE OR REPLACE FUNCTION public.add_medicine_stock(
+    p_rfid_uid TEXT,
+    p_quantity_delta INTEGER DEFAULT 1,
+    p_compartment TEXT DEFAULT NULL
+)
+RETURNS JSONB
+LANGUAGE plpgsql
+SECURITY DEFINER
+AS $$
+DECLARE
+    v_med RECORD;
+    v_new_qty INTEGER;
+BEGIN
+    SELECT id, user_id, device_id, name, compartment, quantity INTO v_med
+    FROM public.medicines
+    WHERE rfid_uid = UPPER(p_rfid_uid)
+    LIMIT 1;
+
+    IF v_med IS NULL OR v_med.id IS NULL THEN
+        RETURN jsonb_build_object(
+            'success', false,
+            'message', 'Medicine not found for UID: ' || p_rfid_uid
+        );
+    END IF;
+
+    UPDATE public.medicines
+    SET quantity = COALESCE(quantity, 0) + p_quantity_delta,
+        updated_at = now()
+    WHERE id = v_med.id
+    RETURNING quantity INTO v_new_qty;
+
+    INSERT INTO public.inventory_transactions (
+        user_id,
+        medicine_id,
+        device_id,
+        action,
+        quantity_change,
+        compartment,
+        rfid_uid,
+        initiation_method,
+        confirmation_method,
+        status,
+        initiated_at,
+        confirmed_at
+    )
+    VALUES (
+        v_med.user_id,
+        v_med.id,
+        v_med.device_id,
+        'restock',
+        p_quantity_delta,
+        COALESCE(p_compartment, v_med.compartment),
+        UPPER(p_rfid_uid),
+        'rfid',
+        'door_close',
+        'confirmed',
+        now(),
+        now()
+    );
+
+    RETURN jsonb_build_object(
+        'success', true,
+        'medicine_name', v_med.name,
+        'new_quantity', v_new_qty,
+        'compartment', COALESCE(p_compartment, v_med.compartment),
+        'rfid_uid', UPPER(p_rfid_uid)
+    );
+END;
+$$;
+
+GRANT EXECUTE ON FUNCTION public.add_medicine_stock(TEXT, INTEGER, TEXT) TO anon, authenticated, service_role;
 
