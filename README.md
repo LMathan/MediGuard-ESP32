@@ -32,10 +32,11 @@ It orchestrates real-time environmental monitoring across two separate clinical 
 | **RC522 RFID (RST)** | `GPIO 27` | Digital Output | Hardware Reset. 3.3V logic. |
 | **Normal Compartment LDR** | `GPIO 34` | Analog Input (`ADC1_CH6`) | Voltage divider (LDR + 10kΩ to GND). Input only. |
 | **Cold Compartment LDR** | `GPIO 35` | Analog Input (`ADC1_CH7`) | Voltage divider (LDR + 10kΩ to GND). Input only. |
-| **Status LED: Normal (Green)** | `GPIO 13` | Digital Output | Active-HIGH. Series resistor 220Ω–330Ω to GND. |
+| **Status LED: Normal (Green)** | `GPIO 2` | Digital Output | DevKit Onboard LED. Active-HIGH. Safe boot strapping pull-down to GND. |
 | **Status LED: Alert (Red)** | `GPIO 14` | Digital Output | Active-HIGH. Series resistor 220Ω–330Ω to GND. |
 | **Buzzer Signal** | `GPIO 25` | Digital Output | Transistor driver (NPN 2N2222) recommended. |
-| **Relay IN1 (Cooling Control)** | `GPIO 26` | Digital Output | **DISABLED BY DEFAULT**. Hardware-locked to OFF. Polarity configurable via `RELAY_IS_ACTIVE_LOW`. Verify physical module inputs before enabling. |
+| **Relay CH1 / IN1 (Peltier Cooling)** | `GPIO 26` | Digital Output | **LOCKED OFF BY DEFAULT** (`ENABLE_PELTIER_OUTPUT=false`). Controls 12V Peltier cooling system. |
+| **Relay CH2 / IN2 (Normal Fan)** | `GPIO 13` | Digital Output | **LOCKED OFF BY DEFAULT** (`ENABLE_FAN_OUTPUT=false`). Controls NCB C8025M12S 12V fan. |
 
 ---
 
@@ -50,7 +51,7 @@ include/
   sensors_manager.h    # Sampling routines for DHT22s, debounced reed switches, and LDRs
   display_manager.h    # SSD1306 OLED layout, status header, metrics, and RFID scan modals
   rfid_manager.h       # MFRC522 SPI driver with 3-second debouncing and UID hex extraction
-  actuators_manager.h  # Buzzer chirps/alarms, heartbeat LED, and fail-safe relay watchdog
+  actuators_manager.h  # Independent dual-channel relay drivers, buzzer chirps, heartbeat LED, and fail-safe watchdog
   network_manager.h    # Non-blocking Wi-Fi with backoff, NTP UTC clock, offline queue, and Supabase HTTPS POST
 src/
   sensors_manager.cpp
@@ -94,29 +95,146 @@ x-device-key: <YOUR_GENERATED_DEVICE_KEY>
 }
 ```
 
-### Real-Time Event Uplinks:
-- **Door Transition**: Immediate packet sent upon door open or closed transition (debounced 50ms).
-- **RFID Scan Event & Verification**:
-  - Checks if the scanned UID is registered in Supabase.
-  - **If Registered**: Plays a clean confirmation chirp and shows `MEDICINE VERIFIED` with medicine name and storage zone on the OLED.
-  - **If Unregistered / Invalid**: Sounds a distinct warning double-beep, flashes the Red Alert LED, and displays `[!] INVALID ID [!]` with `NOT REGISTERED! Sent to Mobile App`. Automatically logs the unknown UID to `public.unregistered_medicines` for mobile app onboarding.
+> [!NOTE]
+> `cooling_active` and `normal_fan_active` accurately reflect the firmware's **actual commanded hardware output states**. While safety switches are locked to `false`, both report `false` over telemetry to match physical reality, while local serial diagnostics display both the algorithmic thermal demand and hardware lock states.
 
 ---
 
-### Supabase Schema for Unregistered RFID Tags
-See [supabase_unregistered_medicines.sql](file:///Users/aitech/Documents/App/MediGuard-ESP32/supabase_unregistered_medicines.sql) for table creation, indexes, and RLS policies.
+## 4. Dual-Channel Relay Control, Wiring & Electrical Safety
+
+The system controls a 12V 2-channel relay module equipped with Songle SRD-12VDC-SL-C electromechanical relays powered by a 12V 10A SMPS.
+
+### 4.1 Electrical Safety & Optocoupler Isolation (CRITICAL)
+
+> [!CAUTION]
+> **REMOVE THE `VCC - JD-VCC` JUMPER BEFORE APPLYING POWER!**
+> Most 12V relay modules arrive with a yellow/black shunt jumper connecting `VCC` to `JD-VCC`. If 12V is supplied with this jumper in place, **12V will backfeed through the optocoupler into ESP32 GPIO 26 and GPIO 13, instantly destroying the ESP32 microcontroller!**
+
+#### Correct Control Header Wiring:
+```
+           ESP32 DevKit 38-Pin                     12V 2-Channel Relay Board
+       ┌─────────────────────────┐               ┌─────────────────────────┐
+       │                     3V3 │──────────────▶│ VCC (Opto Logic Supply) │
+       │                 GPIO 26 │──────────────▶│ IN1 (CH1 Peltier Trigger)
+       │                 GPIO 13 │──────────────▶│ IN2 (CH2 Fan Trigger)   │
+       │                         │               │                         │
+       │                         │      [!]      │ JD-VCC (REMOVE JUMPER)  │
+       │                         │               └────┬────────────────────┘
+       └─────────────────────────┘                    │
+                                                      │
+           12V 10A SMPS                               │
+       ┌─────────────────────────┐                    │
+       │                    +12V │────────────────────┘ (Powers 12V Relay Coils)
+       │                     GND │────────────────────▶ Relay Board GND
+       └─────────────────────────┘
+```
+
+1. **Jumper Configuration**: Pull the `VCC-JD-VCC` jumper off the 3-pin header.
+2. **Relay Board VCC**: Connect strictly to **ESP32 3.3V (`3V3`)**. This powers the optocoupler infrared emitting diodes at safe 3.3V logic levels.
+3. **Relay Board IN1**: Connect to **ESP32 GPIO 26** (Channel 1: Peltier Cooling).
+4. **Relay Board IN2**: Connect to **ESP32 GPIO 13** (Channel 2: Normal Compartment Fan).
+5. **Relay Board JD-VCC**: Connect to **12V 10A SMPS (+12V rail)**.
+6. **Relay Board GND**: Connect to **12V 10A SMPS (GND / - rail)**.
 
 ---
 
-## 4. Hardware Safety Watchdog & Guardrails
+### 4.2 Load-Side Terminal Wiring & Over-Current Protection
 
-1. **Relay Failsafe & Module Verification**:
-   - `ENABLE_RELAY_OUTPUT` is set to `false` by default.
-   - 12V relay modules vary (active-low with optocoupler vs. active-high with NPN driver). Always check your module's input pins and VCC/JD-VCC jumper before connecting. Configure `RELAY_IS_ACTIVE_LOW` in `include/config.h` accordingly.
-   - Never allow 5V or 12V to back-feed into ESP32 GPIO 26.
-   - Even if enabled, the relay will **immediately cut off** if the cold DHT22 reports an invalid reading or fault (`health == SENSOR_FAULT`). This prevents medicine freezing.
-2. **Door Open Alarm**:
-   - If either compartment door remains open for more than **60 seconds**, an intermittent audio alarm sounds on the buzzer and the Red LED flashes continuously.
+Each relay channel features three screw terminals:
+- `COM`: Common terminal
+- `NO`: Normally Open contact (disconnected when relay is OFF, closes when relay is energized)
+- `NC`: Normally Closed contact (unconnected / unused in this system)
+
+```
+                       12V 10A SMPS (+12V)
+                                │
+          ┌─────────────────────┴─────────────────────┐
+          │                                           │
+     [ 6A Fuse ]                                 [ 1A Fuse ]
+          │                                           │
+   Relay 1 COM1 (GPIO 26)                      Relay 2 COM2 (GPIO 13)
+   Relay 1 NO1                                 Relay 2 NO2
+          │                                           │
+          ├─────────────────┐                         ├─────────────────┐
+          │ (+)             │ (+)                     │ (+)             │ (Cathode - Band)
+    Peltier Element    Heatsink Fan              NCB C8025M12S     1N4007 Diode
+       (TEC1-12706)         │                      12V Fan              │ (Anode)
+          │ (-)             │ (-)                     │ (-)             │
+          └────────┬────────┘                         └────────┬────────┘
+                   │                                           │
+                   └─────────────────────┬─────────────────────┘
+                                         │
+                               12V 10A SMPS (GND / -)
+```
+
+#### Channel 1 Load Assignment (Peltier Cooling System):
+- **Terminal**: `COM1` $\rightarrow$ Connect to +12V SMPS via a **6A in-line fuse**.
+- **Terminal**: `NO1` $\rightarrow$ Connect to Peltier positive (Red wire) and hot-side heatsink 12V fan (+).
+- **Return**: Peltier negative (Black wire) and heatsink fan (-) $\rightarrow$ 12V SMPS GND.
+
+#### Channel 2 Load Assignment (Normal Compartment Fan):
+- **Fan Spec**: NCB C8025M12S (12V DC, 0.22A brushless DC fan).
+- **Terminal**: `COM2` $\rightarrow$ Connect to +12V SMPS via a **0.5A–1A fast-blow in-line fuse**.
+- **Terminal**: `NO2` $\rightarrow$ Connect to Fan positive (Red wire).
+- **Return**: Fan negative (Black wire) $\rightarrow$ 12V SMPS GND.
+- **Snubber**: Solder a 1N4007 or 1N5819 flyback diode in reverse parallel across the fan wires (Cathode/band to Red +, Anode to Black -) to suppress inductive turn-off spikes.
+
+---
+
+### 4.3 Active-High / Active-Low Polarity Configuration
+
+Relay modules with PC817 optocouplers use **Active-LOW** logic:
+- Setting GPIO `LOW` (0V) sinks current through the optocoupler LED $\rightarrow$ Relay clicks **ON**.
+- Setting GPIO `HIGH` (3.3V) cuts current through the optocoupler LED $\rightarrow$ Relay turns **OFF**.
+
+This is fully configurable in `include/config.h`:
+```cpp
+#define RELAY_IS_ACTIVE_LOW true  // Set false if using an active-high NPN-driven module
+```
+
+The firmware guarantees:
+- Both relay GPIOs initialize to `RELAY_INACTIVE_LEVEL` immediately during boot before pin mode activation to prevent boot contact clicks.
+
+---
+
+### 4.4 Hardware Safety Switches in `include/config.h`
+
+All relay outputs are disabled by default until electrical isolation and module wiring are confirmed:
+
+```cpp
+#define ENABLE_RELAY_OUTPUT     false  // Master relay safety lock (must be true for any coil to energize)
+#define ENABLE_PELTIER_OUTPUT   false  // Channel 1 Peltier safety lock (keep false until cooling assembly is verified)
+#define ENABLE_FAN_OUTPUT       false  // Channel 2 Fan safety lock (keep false until electrical compatibility verified)
+```
+
+#### Autonomous Control Thresholds & Anti-Short-Cycle Timers:
+- **Cold Cooling (Channel 1)**: Turns ON when $T_{cold} > 6.5^\circ\text{C}$; turns OFF when $T_{cold} < 3.5^\circ\text{C}$. Minimum cycle timer: **60 seconds**.
+- **Normal Fan (Channel 2)**: Turns ON when $T_{normal} > 24.0^\circ\text{C}$; turns OFF when $T_{normal} < 22.5^\circ\text{C}$. Minimum cycle timer: **15 seconds**.
+- **Failsafe Sensor Watchdog**: If the cold or normal DHT22 sensor disconnects, reads `NAN`, or flags `SENSOR_FAULT`, its respective relay is **immediately forced OFF**.
+
+---
+
+### 4.5 Testing & Validation Procedure
+
+Follow this verification checklist before operating under load:
+
+1. **Static Cold Check (Power Off)**:
+   - Use a digital multimeter in continuity mode to confirm that the `JD-VCC` shunt jumper is physically removed.
+   - Verify that relay board `VCC` is connected to ESP32 `3V3` (NOT 5V, NOT 12V).
+   - Verify that SMPS +12V is connected ONLY to `JD-VCC` and relay `COM` terminals through fuses.
+2. **Bench Logic Test (Relay Output Disabled)**:
+   - Flash the firmware with default flags (`ENABLE_RELAY_OUTPUT false`).
+   - Open Serial Monitor (`115200 baud`) and send `status`.
+   - Verify that both relays report `Lock: SAFETY LOCKED OFF`.
+   - Verify that neither relay coil clicks during boot.
+3. **Channel 2 Fan Test (Live Coil Verification)**:
+   - Once wiring is confirmed, set `#define ENABLE_RELAY_OUTPUT true` and `#define ENABLE_FAN_OUTPUT true` (keep `#define ENABLE_PELTIER_OUTPUT false`).
+   - Recompile and upload.
+   - Warm the normal DHT22 sensor with your breath above $24.0^\circ\text{C}$.
+   - Channel 2 relay LED should light up, the relay will click, and the fan will run.
+   - Disconnect the normal DHT22 data wire: verify that the fan relay immediately cuts OFF.
+4. **Channel 1 Peltier Verification**:
+   - Only enable `#define ENABLE_PELTIER_OUTPUT true` once the Peltier element is clamped tightly between cold-side and hot-side heatsinks with thermal paste, and the hot-side exhaust fan is spinning. Running a Peltier without a heatsink will destroy it within 10 seconds.
 3. **Network Resiliency & Offline Queue**:
    - If Wi-Fi is lost, local sensor monitoring, display, buzzer, and RFID operations continue without interruption.
    - Up to 10 historical readings are stored in a RAM FIFO queue and flushed with original timestamps once connectivity restores.

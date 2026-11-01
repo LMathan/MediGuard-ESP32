@@ -63,19 +63,22 @@
 
 // Actuators & Indicators
 #define PIN_BUZZER              25  // Active/Passive Buzzer (GPIO 25)
-#define PIN_LED_NORMAL          13  // Green Status LED (GPIO 13)
+#define BUZZER_FREQ_HZ          2700 // Standard resonant frequency in Hz for buzzer chirps (set 0 for pure DC)
+#define PIN_LED_NORMAL          2   // Green Status LED (GPIO 2 - DevKit Onboard LED)
 #define PIN_LED_ALERT           14  // Red Alert / Warning LED (GPIO 14)
 
-// 12V 2-Channel Relay Module (Cooling / Peltier & Fan control)
-#define PIN_RELAY_COOLING       26  // IN1: Relay for Cold Compartment Cooling (GPIO 26)
+// 12V 2-Channel Relay Module (Songle SRD-12VDC-SL-C)
+#define PIN_RELAY_COOLING       26  // Relay CH1 / IN1: Cold Compartment Cooling (Peltier) (GPIO 26)
+#define PIN_RELAY_FAN           13  // Relay CH2 / IN2: Normal Compartment Fan (NCB C8025M12S) (GPIO 13)
 
 // ----------------------------------------------------------------------------
 // 3. Hardware Safety & Guardrails
 // ----------------------------------------------------------------------------
-// CRITICAL: Relay & Peltier activation disabled by default until hardware,
-// electrical isolation, flyback diode, and current capacities are verified.
-#define ENABLE_RELAY_OUTPUT     false
-#define ENABLE_PELTIER_OUTPUT   false
+// CRITICAL: Master relay and actuator outputs disabled by default until hardware,
+// optical isolation (JD-VCC jumper removed), flyback protection, and current capacities are verified.
+#define ENABLE_RELAY_OUTPUT     false  // Master relay hardware safety lock (must be true to energize any relay)
+#define ENABLE_PELTIER_OUTPUT   false  // Channel 1 Peltier safety lock (keep false until cooling assembly is verified)
+#define ENABLE_FAN_OUTPUT       false  // Channel 2 Fan safety lock (keep false until electrical compatibility verified)
 
 // Relay logic: Configurable trigger level based on physical module
 // Set to true if the relay board is Active-LOW (standard opto-isolated modules)
@@ -95,6 +98,16 @@
 #define NORMAL_TEMP_MAX_C       25.0f
 #define COLD_TEMP_MIN_C         2.0f
 #define COLD_TEMP_MAX_C         8.0f
+
+// Autonomous Thermal Control Setpoints & Hysteresis
+#define COLD_COOLING_ON_TEMP_C     6.5f   // Turn ON cooling when cold temp > 6.5 C
+#define COLD_COOLING_OFF_TEMP_C    3.5f   // Turn OFF cooling when cold temp < 3.5 C
+#define NORMAL_FAN_ON_TEMP_C       24.0f  // Turn ON fan when normal temp > 24.0 C
+#define NORMAL_FAN_OFF_TEMP_C      22.5f  // Turn OFF fan when normal temp < 22.5 C
+
+// Relay Anti-Short-Cycle & Chattering Protection Timers (Milliseconds)
+#define RELAY_COOLING_MIN_CYCLE_MS 60000UL // Minimum 60s between cooling relay transitions (protects Peltier/power supply)
+#define RELAY_FAN_MIN_CYCLE_MS     15000UL // Minimum 15s between fan relay transitions (prevents rapid relay chattering)
 
 // Door open warning time before local audio-visual buzzer alarm (seconds)
 #define DOOR_OPEN_ALARM_SEC     60

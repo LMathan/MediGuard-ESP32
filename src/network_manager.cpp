@@ -269,7 +269,7 @@ bool MediGuardNetworkManager::sendTelemetry(const CompartmentReading& normal,
     serializeJson(doc, jsonBuffer);
 
     Serial.println("\n--------------------------------------------------------");
-    Serial.printf("[NETWORK:TX #%u] Uplinking hardware telemetry to MediGuard Cloud...\n", _totalPacketsSent + 1);
+    Serial.printf("[NETWORK:TX #%lu] Uplinking hardware telemetry to MediGuard Cloud...\n", (unsigned long)(_totalPacketsSent + 1));
     Serial.printf("[TX Payload] %s\n", jsonBuffer.c_str());
 
     bool ok = postTelemetryPayload(jsonBuffer);

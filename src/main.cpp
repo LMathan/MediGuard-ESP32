@@ -75,7 +75,10 @@ void loop() {
     bool newRfidCard = rfid.update();
     if (newRfidCard) {
         String uid = rfid.getLastUid();
-        Serial.printf("[SYSTEM:RFID] Card Scanned: %s\n", uid.c_str());
+        Serial.printf("[SYSTEM:RFID] Card Scanned: %s (Triggering immediate tap chirp)\n", uid.c_str());
+
+        // IMMEDIATE PHYSICAL FEEDBACK: Chirp buzzer the exact instant card touches reader
+        actuators.triggerTapBeep();
 
         // Initial default compartment (will be overridden by backend assignment)
         const char* comp = sensors.getNormal().doorOpen ? "normal" : "cold";
@@ -281,7 +284,7 @@ void processSerialCli() {
             Serial.printf("[CLI] Found %d networks:\n", n);
             for (int i = 0; i < n; ++i) {
                 Serial.printf("  [%d] SSID: '%s' | RSSI: %d dBm | %s\n",
-                              i + 1, WiFi.SSID(i).c_str(), WiFi.RSSI(i),
+                              i + 1, WiFi.SSID(i).c_str(), (int)WiFi.RSSI(i),
                               WiFi.encryptionType(i) == WIFI_AUTH_OPEN ? "OPEN" : "ENCRYPTED");
             }
         }
@@ -309,8 +312,8 @@ void printDiagnostics() {
                   WIFI_SSID,
                   network.getIpAddress().c_str(),
                   network.getRssi());
-    Serial.printf("Packets Sent/Failed:   %u sent | %u failed\n",
-                  network.getTotalSent(), network.getTotalFailed());
+    Serial.printf("Packets Sent/Failed:   %lu sent | %lu failed\n",
+                  (unsigned long)network.getTotalSent(), (unsigned long)network.getTotalFailed());
     Serial.printf("Sensor Health Status:  %s\n",
                   sensorHealthToString(sensors.getOverallHealth()));
     Serial.printf("Cold Compartment:      %.1f C | %.1f%% RH | Door: %s | Light ADC: %u (%s)\n",
@@ -321,11 +324,16 @@ void printDiagnostics() {
                   norm.temperature, norm.humidity,
                   norm.doorOpen ? "OPEN" : "CLOSED",
                   norm.ldrRaw, norm.lightDetected ? "LIGHT" : "DARK");
-    Serial.printf("Cooling Relay (IN1):   %s (Hardware Enabled: %s)\n",
-                  actuators.isCoolingActive() ? "ACTIVE" : "INACTIVE",
-                  ENABLE_RELAY_OUTPUT ? "YES" : "NO (SAFETY LOCKED)");
-    Serial.printf("Normal Fan:            %s\n",
-                  actuators.isFanActive() ? "ON" : "OFF");
+    Serial.printf("Cooling Relay (CH1/IN1 - GPIO %d): Commanded: %s | Thermal Demand: %s | Lock: %s\n",
+                  PIN_RELAY_COOLING,
+                  actuators.isCoolingActive() ? "ACTIVE (COIL ON)" : "INACTIVE (OFF)",
+                  actuators.isCoolingDemanded() ? "DEMAND ON" : "DEMAND OFF",
+                  (ENABLE_RELAY_OUTPUT && ENABLE_PELTIER_OUTPUT) ? "OUTPUT ENABLED" : "SAFETY LOCKED OFF");
+    Serial.printf("Normal Fan Relay (CH2/IN2 - GPIO %d): Commanded: %s | Thermal Demand: %s | Lock: %s\n",
+                  PIN_RELAY_FAN,
+                  actuators.isFanActive() ? "ACTIVE (COIL ON)" : "INACTIVE (OFF)",
+                  actuators.isFanDemanded() ? "DEMAND ON" : "DEMAND OFF",
+                  (ENABLE_RELAY_OUTPUT && ENABLE_FAN_OUTPUT) ? "OUTPUT ENABLED" : "SAFETY LOCKED OFF");
     Serial.printf("Last Scanned RFID UID: %s (%s)\n",
                   lastScanResult.uid.length() > 0 ? lastScanResult.uid.c_str() : "None",
                   lastScanResult.status == RFID_STATUS_VALID ? "VALID" :
