@@ -17,7 +17,8 @@ public:
                 SensorHealthStatus health,
                 bool wifiConnected,
                 bool lastTxSuccess,
-                const RfidScanResult& scanResult);
+                const RfidScanResult& scanResult,
+                bool rfidReady = true);
     void showSplash();
     void showMessage(const char* title, const char* msg);
 
@@ -30,10 +31,10 @@ private:
     uint32_t _doorAlertStartTime;
     bool _lastAnyDoorOpen;
 
-    void drawTopStatusBar(bool wifiConnected, bool lastTxSuccess, const char* pageTitle);
-    void renderColdScreen(const CompartmentReading& cold, bool wifiConnected, bool lastTxSuccess);
-    void renderNormalScreen(const CompartmentReading& normal, bool wifiConnected, bool lastTxSuccess);
-    void renderSystemScreen(const CompartmentReading& normal, const CompartmentReading& cold, SensorHealthStatus health, bool wifiConnected, bool lastTxSuccess);
+    void drawTopStatusBar(bool wifiConnected, bool lastTxSuccess, bool rfidReady, const char* pageTitle);
+    void renderColdScreen(const CompartmentReading& cold, bool wifiConnected, bool lastTxSuccess, bool rfidReady);
+    void renderNormalScreen(const CompartmentReading& normal, bool wifiConnected, bool lastTxSuccess, bool rfidReady);
+    void renderSystemScreen(const CompartmentReading& normal, const CompartmentReading& cold, SensorHealthStatus health, bool wifiConnected, bool lastTxSuccess, bool rfidReady);
     void renderDoorAlertScreen(const CompartmentReading& normal, const CompartmentReading& cold);
 };
 

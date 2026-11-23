@@ -97,7 +97,8 @@ void loop() {
             sensors.getOverallHealth(),
             network.isConnected(),
             network.getLastTxSuccess(),
-            lastScanResult
+            lastScanResult,
+            rfid.isAvailable()
         );
 
         // Transmit scan to cloud backend for verification & auto-registration
@@ -223,7 +224,8 @@ void loop() {
         sensors.getOverallHealth(),
         network.isConnected(),
         network.getLastTxSuccess(),
-        lastScanResult
+        lastScanResult,
+        rfid.isAvailable()
     );
 
     // 6. Scheduled Telemetry Uplink

@@ -66,7 +66,8 @@ void DisplayManager::update(const CompartmentReading& normal,
                             SensorHealthStatus health,
                             bool wifiConnected,
                             bool lastTxSuccess,
-                            const RfidScanResult& scanResult) {
+                            const RfidScanResult& scanResult,
+                            bool rfidReady) {
     if (!_isAvailable) return;
 
     uint32_t now = millis();
@@ -191,37 +192,40 @@ void DisplayManager::update(const CompartmentReading& normal,
 
     switch (_currentPage) {
         case 0:
-            renderColdScreen(cold, wifiConnected, lastTxSuccess);
+            renderColdScreen(cold, wifiConnected, lastTxSuccess, rfidReady);
             break;
         case 1:
-            renderNormalScreen(normal, wifiConnected, lastTxSuccess);
+            renderNormalScreen(normal, wifiConnected, lastTxSuccess, rfidReady);
             break;
         case 2:
         default:
-            renderSystemScreen(normal, cold, health, wifiConnected, lastTxSuccess);
+            renderSystemScreen(normal, cold, health, wifiConnected, lastTxSuccess, rfidReady);
             break;
     }
 
     _display.display();
 }
 
-void DisplayManager::drawTopStatusBar(bool wifiConnected, bool lastTxSuccess, const char* pageTitle) {
+void DisplayManager::drawTopStatusBar(bool wifiConnected, bool lastTxSuccess, bool rfidReady, const char* pageTitle) {
     _display.setTextColor(SSD1306_WHITE, SSD1306_BLACK);
     _display.setTextSize(1);
     _display.setCursor(0, 0);
     _display.print(pageTitle);
 
-    _display.setCursor(76, 0);
+    _display.setCursor(68, 0);
     _display.print(wifiConnected ? F("W:OK") : F("W:--"));
 
-    _display.setCursor(106, 0);
+    _display.setCursor(96, 0);
     _display.print(lastTxSuccess ? F("C:OK") : F("C:--"));
+
+    _display.setCursor(120, 0);
+    _display.print(rfidReady ? F("R") : F("!"));
 
     _display.drawFastHLine(0, 9, 128, SSD1306_WHITE);
 }
 
-void DisplayManager::renderColdScreen(const CompartmentReading& cold, bool wifiConnected, bool lastTxSuccess) {
-    drawTopStatusBar(wifiConnected, lastTxSuccess, "COLD STORAGE");
+void DisplayManager::renderColdScreen(const CompartmentReading& cold, bool wifiConnected, bool lastTxSuccess, bool rfidReady) {
+    drawTopStatusBar(wifiConnected, lastTxSuccess, rfidReady, "COLD STORAGE");
 
     _display.setTextSize(1);
     _display.setCursor(0, 13);
@@ -253,8 +257,8 @@ void DisplayManager::renderColdScreen(const CompartmentReading& cold, bool wifiC
                     cold.lightDetected ? "! LIGHT !" : "Dark: OK");
 }
 
-void DisplayManager::renderNormalScreen(const CompartmentReading& normal, bool wifiConnected, bool lastTxSuccess) {
-    drawTopStatusBar(wifiConnected, lastTxSuccess, "ROOM STORAGE");
+void DisplayManager::renderNormalScreen(const CompartmentReading& normal, bool wifiConnected, bool lastTxSuccess, bool rfidReady) {
+    drawTopStatusBar(wifiConnected, lastTxSuccess, rfidReady, "ROOM STORAGE");
 
     _display.setTextSize(1);
     _display.setCursor(0, 13);
@@ -290,8 +294,9 @@ void DisplayManager::renderSystemScreen(const CompartmentReading& normal,
                                        const CompartmentReading& cold,
                                        SensorHealthStatus health,
                                        bool wifiConnected,
-                                       bool lastTxSuccess) {
-    drawTopStatusBar(wifiConnected, lastTxSuccess, "SYSTEM STATUS");
+                                       bool lastTxSuccess,
+                                       bool rfidReady) {
+    drawTopStatusBar(wifiConnected, lastTxSuccess, rfidReady, "SYSTEM STATUS");
 
     _display.setTextSize(1);
     _display.setCursor(0, 13);
@@ -301,13 +306,17 @@ void DisplayManager::renderSystemScreen(const CompartmentReading& normal,
     _display.printf("Cloud: %s\n", lastTxSuccess ? "Supabase Synced" : "Pending...");
 
     _display.setCursor(0, 36);
-    _display.println(F("Photosensitive LDRs:"));
+    if (rfidReady) {
+        _display.println(F("RFID: READY (RC522 OK)"));
+    } else {
+        _display.println(F("RFID: ! HW FAULT (SPI) !"));
+    }
 
-    _display.setCursor(0, 47);
-    _display.printf("Cold: %s\n", cold.lightDetected ? "! LIGHT LEAK !" : "DARK [Protected]");
+    _display.setCursor(0, 48);
+    _display.printf("Cold Light: %s\n", cold.lightDetected ? "! LIGHT LEAK !" : "DARK [Protected]");
 
     _display.setCursor(0, 56);
-    _display.printf("Room: %s\n", normal.lightDetected ? "! LIGHT LEAK !" : "DARK [Protected]");
+    _display.printf("Room Light: %s\n", normal.lightDetected ? "! LIGHT LEAK !" : "DARK [Protected]");
 }
 
 void DisplayManager::renderDoorAlertScreen(const CompartmentReading& normal, const CompartmentReading& cold) {
